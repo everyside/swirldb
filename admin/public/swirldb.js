@@ -50,6 +50,7 @@ var SwirlDBProxy = class _SwirlDBProxy {
     this.db.setValue(fullPath, value);
     if (this.swirlDB) {
       this.swirlDB.triggerAutoPersist();
+      this.swirlDB.triggerSyncChanges();
     }
     return true;
   }
@@ -151,6 +152,15 @@ var SwirlDB = class _SwirlDB {
     this.persistTimeout = setTimeout(() => {
       this.persist();
     }, this.persistDebounceMs);
+  }
+  /**
+   * Trigger syncChanges to send updates to WebSocket server
+   * @internal
+   */
+  triggerSyncChanges() {
+    if (typeof this.wasmDB.syncChanges === "function") {
+      this.wasmDB.syncChanges();
+    }
   }
   /**
    * Manually persist to storage

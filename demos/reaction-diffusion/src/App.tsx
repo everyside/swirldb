@@ -1,573 +1,254 @@
 import { useEffect, useRef, useState } from 'react';
-import { ReactionDiffusion } from './lib/ReactionDiffusion';
-import { ReactionDiffusionWebGL } from './lib/ReactionDiffusionWebGL';
-import { PRESETS, DEFAULT_PRESET } from './lib/presets';
-import { Controls } from './components/Controls';
-import { getCurveValue, CurveName } from './lib/curves';
+// @ts-ignore - swirldb.js is JavaScript
+import { SwirlDB } from './lib/swirldb.js';
+import { CellRenderer } from './lib/CellRenderer';
+import { createDefaultState } from './lib/dataModel';
+import type { BrushStroke, Cell } from './lib/dataModel';
+import { Controls as ControlsComponent } from './components/Controls';
 import { BRUSH_SHAPE_NAMES } from './lib/brushShapes';
 import './App.css';
 
 const CELL_SIZE = 1;
-const TARGET_FPS = 60;
-const STORAGE_KEY = 'reaction-diffusion-settings';
 
-// Default settings
-const DEFAULT_SETTINGS = {
-  gridSize: 4096,
-  brushSize: 96,
-  brushShape: 'circle',
-  currentPreset: DEFAULT_PRESET,
-  baseFeed: PRESETS[DEFAULT_PRESET].feed,
-  baseKill: 0.04,
-  taperMin: 0.1,
-  taperSensitivity: 0.7,
-  smoothing: 0.9,
-  symmetry: 4,
-  baseSwirlSpeed: 0.5,
-  gpuNoiseStrength: 1.0,
-  userColor: { r: 100, g: 150, b: 200 },
-  colorOpacity: 1.0, // Color injection opacity (0-1)
-  flowRate: 10.0, // Flow rate: how much chemical B is deposited (0-20)
-  automationSpeed: 1.0, // Overall speed multiplier for all automations
-  animationSpeed: 1.0, // Speed multiplier for reaction-diffusion simulation
-  automationCurve: 'smooth' as CurveName, // Automation curve type
-  rotationSpeed: 0.5, // Rotation speed: 0.5 = stopped, >0.5 = CW, <0.5 = CCW
-  feedAutomationEnabled: true,
-  feedAutomationMin: 0,
-  feedAutomationMax: 0.1,
-  killAutomationEnabled: true,
-  killAutomationMin: 0,
-  killAutomationMax: 0.1,
-  swirlAutomationEnabled: true,
-  swirlAutomationMin: 0,
-  swirlAutomationMax: 1,
-  symmetryAutomationEnabled: true,
-  symmetryAutomationMin: 4,
-  symmetryAutomationMax: 8,
-  presetAutomationEnabled: true,
-  presetAutomationMin: 0,
-  presetAutomationMax: Object.keys(PRESETS).length - 1,
-  rotationAutomationEnabled: false,
-  rotationAutomationMin: 0,
-  rotationAutomationMax: 1,
-};
-
-// Load settings from localStorage
-function loadSettings(): typeof DEFAULT_SETTINGS {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      return { ...DEFAULT_SETTINGS, ...parsed };
-    }
-  } catch (error) {
-    console.error('Failed to load settings:', error);
-  }
-  return DEFAULT_SETTINGS;
-}
-
-// Save settings to localStorage
-function saveSettings(settings: Partial<typeof DEFAULT_SETTINGS>) {
-  try {
-    const current = loadSettings();
-    const updated = { ...current, ...settings };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  } catch (error) {
-    console.error('Failed to save settings:', error);
-  }
-}
+// Generate unique user ID
+const USER_ID = `user-${Math.random().toString(36).substr(2, 9)}`;
 
 function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const simRef = useRef<ReactionDiffusion | ReactionDiffusionWebGL | null>(null);
-  const animationFrameRef = useRef<number | null>(null);
-  const lastFrameTimeRef = useRef<number>(0);
-  const frameCountRef = useRef<number>(0);
-  const lastFpsUpdateRef = useRef<number>(Date.now());
+  const rendererRef = useRef<CellRenderer | null>(null);
+  const dbRef = useRef<SwirlDB | null>(null);
 
-  // Load initial settings from localStorage
-  const initialSettings = loadSettings();
-
-  const [gridSize, setGridSize] = useState(initialSettings.gridSize);
-  const isPaused = false; // Always running
-  const useWebGL = true; // Always use WebGL for better performance
-  const [currentPreset, setCurrentPreset] = useState(initialSettings.currentPreset);
-  const [brushSize, setBrushSize] = useState(initialSettings.brushSize);
-  const [brushShape, setBrushShape] = useState(initialSettings.brushShape);
-  const [colorOpacity, setColorOpacity] = useState(initialSettings.colorOpacity);
-  const [flowRate, setFlowRate] = useState(initialSettings.flowRate);
-
-  // Adjust brush size when grid size changes
-  useEffect(() => {
-    const minBrush = Math.max(1, Math.floor(gridSize / 256));
-    const maxBrush = 4096; // Match the max from Controls
-    if (brushSize < minBrush) {
-      setBrushSize(minBrush);
-    } else if (brushSize > maxBrush) {
-      setBrushSize(maxBrush);
-    }
-  }, [gridSize, brushSize]);
-  const [baseFeed, setBaseFeed] = useState(initialSettings.baseFeed);
-  const [baseKill, setBaseKill] = useState(initialSettings.baseKill);
-  const [feed, setFeed] = useState(initialSettings.baseFeed);
-  const [kill, setKill] = useState(initialSettings.baseKill);
-  const autoModulate = true; // Auto-modulation always enabled
-
-  // Overall automation speed multiplier
-  const [automationSpeed, setAutomationSpeed] = useState(initialSettings.automationSpeed);
-
-  // Animation speed multiplier (affects simulation dt)
-  const [animationSpeed, setAnimationSpeed] = useState(initialSettings.animationSpeed);
-
-  // Automation curve type
-  const [automationCurve, setAutomationCurve] = useState<CurveName>(initialSettings.automationCurve);
-
-  // Rotation speed (0.5 = stopped, >0.5 = CW, <0.5 = CCW)
-  const [rotationSpeed, setRotationSpeed] = useState(initialSettings.rotationSpeed);
-  const [rotation, setRotation] = useState(0); // Accumulated rotation in radians
-
-  // Automation settings for feed
-  const [feedAutomationEnabled, setFeedAutomationEnabled] = useState(initialSettings.feedAutomationEnabled);
-  const [feedAutomationMin, setFeedAutomationMin] = useState(initialSettings.feedAutomationMin);
-  const [feedAutomationMax, setFeedAutomationMax] = useState(initialSettings.feedAutomationMax);
-
-  // Automation settings for kill
-  const [killAutomationEnabled, setKillAutomationEnabled] = useState(initialSettings.killAutomationEnabled);
-  const [killAutomationMin, setKillAutomationMin] = useState(initialSettings.killAutomationMin);
-  const [killAutomationMax, setKillAutomationMax] = useState(initialSettings.killAutomationMax);
-
-  // Automation settings for swirl
-  const [swirlAutomationEnabled, setSwirlAutomationEnabled] = useState(initialSettings.swirlAutomationEnabled);
-  const [swirlAutomationMin, setSwirlAutomationMin] = useState(initialSettings.swirlAutomationMin);
-  const [swirlAutomationMax, setSwirlAutomationMax] = useState(initialSettings.swirlAutomationMax);
-
-  // Automation settings for symmetry
-  const [symmetryAutomationEnabled, setSymmetryAutomationEnabled] = useState(initialSettings.symmetryAutomationEnabled);
-  const [symmetryAutomationMin, setSymmetryAutomationMin] = useState(initialSettings.symmetryAutomationMin);
-  const [symmetryAutomationMax, setSymmetryAutomationMax] = useState(initialSettings.symmetryAutomationMax);
-
-  // Automation settings for preset
-  const [presetAutomationEnabled, setPresetAutomationEnabled] = useState(initialSettings.presetAutomationEnabled);
-  const [presetAutomationMin, setPresetAutomationMin] = useState(initialSettings.presetAutomationMin);
-  const [presetAutomationMax, setPresetAutomationMax] = useState(initialSettings.presetAutomationMax);
-
-  // Automation settings for rotation
-  const [rotationAutomationEnabled, setRotationAutomationEnabled] = useState(initialSettings.rotationAutomationEnabled);
-  const [rotationAutomationMin, setRotationAutomationMin] = useState(initialSettings.rotationAutomationMin);
-  const [rotationAutomationMax, setRotationAutomationMax] = useState(initialSettings.rotationAutomationMax);
-
-  const [taperMin, setTaperMin] = useState(initialSettings.taperMin); // Minimum brush size at max speed (0-1)
-  const [taperSensitivity, setTaperSensitivity] = useState(initialSettings.taperSensitivity); // How much velocity affects taper
-  const [smoothing, setSmoothing] = useState(initialSettings.smoothing); // Position smoothing (0 = no smoothing, 1 = max smoothing)
-  const [symmetry, setSymmetry] = useState(initialSettings.symmetry); // Symmetry: 1, 2, 4, or 8
-  const [baseSwirlSpeed, setBaseSwirlSpeed] = useState(initialSettings.baseSwirlSpeed); // Base swirl speed
-  const [swirlSpeed, setSwirlSpeed] = useState(initialSettings.baseSwirlSpeed); // Ripple/swirl speed (0 = none, 1 = max)
-  const [gpuNoiseStrength, setGpuNoiseStrength] = useState(initialSettings.gpuNoiseStrength); // GPU noise strength (0-1)
-  const [userColor, setUserColor] = useState(initialSettings.userColor);
+  // UI state (synced from SwirlDB)
+  const [gridSize, setGridSize] = useState(1024);
   const [fps, setFps] = useState(0);
+  const [connected, setConnected] = useState(false);
+  const [userColor, setUserColor] = useState({ r: 100, g: 150, b: 200 });
+
+  // Controls state (synced bidirectionally with SwirlDB)
+  const [brushSize, setBrushSize] = useState(96);
+  const [brushShape, setBrushShape] = useState('circle');
+  const [colorOpacity, setColorOpacity] = useState(1.0);
+  const [flowRate, setFlowRate] = useState(10.0);
+  const [currentPreset, setCurrentPreset] = useState('coral');
+  const [feed, setFeed] = useState(0.022);
+  const [kill, setKill] = useState(0.051);
+  const [symmetry, setSymmetry] = useState(4);
+  const [swirlSpeed, setSwirlSpeed] = useState(0.5);
+  const [gpuNoiseStrength, setGpuNoiseStrength] = useState(1.0);
+  const [rotationSpeed, setRotationSpeed] = useState(0.5);
+  const [taperMin, setTaperMin] = useState(0.1);
+  const [taperSensitivity, setTaperSensitivity] = useState(0.7);
+  const [smoothing, setSmoothing] = useState(0.9);
+  const [automationSpeed, setAutomationSpeed] = useState(1.0);
+  const [animationSpeed, setAnimationSpeed] = useState(1.0);
+  const [automationCurve, setAutomationCurve] = useState<string>('smooth');
+
+  // Automation settings state
+  const [feedAutomationEnabled, setFeedAutomationEnabled] = useState(true);
+  const [feedAutomationMin, setFeedAutomationMin] = useState(0);
+  const [feedAutomationMax, setFeedAutomationMax] = useState(0.1);
+  const [killAutomationEnabled, setKillAutomationEnabled] = useState(true);
+  const [killAutomationMin, setKillAutomationMin] = useState(0);
+  const [killAutomationMax, setKillAutomationMax] = useState(0.1);
+  const [swirlAutomationEnabled, setSwirlAutomationEnabled] = useState(true);
+  const [swirlAutomationMin, setSwirlAutomationMin] = useState(0);
+  const [swirlAutomationMax, setSwirlAutomationMax] = useState(1);
+  const [symmetryAutomationEnabled, setSymmetryAutomationEnabled] = useState(true);
+  const [symmetryAutomationMin, setSymmetryAutomationMin] = useState(4);
+  const [symmetryAutomationMax, setSymmetryAutomationMax] = useState(8);
+  const [presetAutomationEnabled, setPresetAutomationEnabled] = useState(true);
+  const [presetAutomationMin, setPresetAutomationMin] = useState(0);
+  const [presetAutomationMax, setPresetAutomationMax] = useState(5);
+  const [rotationAutomationEnabled, setRotationAutomationEnabled] = useState(false);
+  const [rotationAutomationMin, setRotationAutomationMin] = useState(0);
+  const [rotationAutomationMax, setRotationAutomationMax] = useState(1);
+
+  // Drawing state
   const [isDrawing, setIsDrawing] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
-  const lastPaintPosRef = useRef<{ x: number; y: number; timestamp: number; brushSize: number } | null>(null);
-  const smoothedVelocityRef = useRef(0);
-  const smoothedPosRef = useRef<{ x: number; y: number } | null>(null);
-  const paintIntervalRef = useRef<number | null>(null);
-  const poolStartTimeRef = useRef<number>(0);
-  const poolingSizeRef = useRef<number>(0);
-  const strokeStartTimeRef = useRef<number>(0); // Track stroke start for ramp-up curve
 
   const GRID_WIDTH = gridSize;
   const GRID_HEIGHT = gridSize;
   const CANVAS_WIDTH = GRID_WIDTH * CELL_SIZE;
   const CANVAS_HEIGHT = GRID_HEIGHT * CELL_SIZE;
 
-  // Initialize simulation (recreate when switching renderer or changing grid size)
+  // Initialize SwirlDB connection
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    let mounted = true;
 
-    if (useWebGL) {
-      simRef.current = new ReactionDiffusionWebGL(canvas, {
-        width: GRID_WIDTH,
-        height: GRID_HEIGHT,
-        feed: feed,
-        kill: kill,
-        diffA: 1.0,
-        diffB: 0.3,  // Lower diffB for tighter, more defined patterns
-        dt: 1.0,
-        swirlSpeed: swirlSpeed * animationSpeed,
-        gpuNoiseStrength: gpuNoiseStrength
-      });
-    } else {
-      simRef.current = new ReactionDiffusion({
-        width: GRID_WIDTH,
-        height: GRID_HEIGHT,
-        feed: feed,
-        kill: kill,
-        diffA: 1.0,
-        diffB: 0.3,  // Lower diffB for tighter, more defined patterns
-        dt: 1.0
-      });
-    }
+    const initDB = async () => {
+      console.log('🔌 Connecting to SwirlDB...');
 
-    // Start with blank canvas - no initial patterns
-  }, [useWebGL, gridSize, GRID_WIDTH, GRID_HEIGHT]); // Recreate when switching renderer or changing size
+      try {
+        // Create SwirlDB instance (in-memory, will sync with server)
+        const db = await SwirlDB.create();
+        dbRef.current = db;
 
-  // Update simulation swirl when animation speed changes
-  useEffect(() => {
-    if (simRef.current) {
-      simRef.current.updateConfig({ swirlSpeed: swirlSpeed * animationSpeed });
-    }
-  }, [animationSpeed, swirlSpeed]);
+        // Connect to WebSocket server
+        // @ts-expect-error - Vite env types
+        const wsUrl = import.meta.env.VITE_SWIRLDB_URL || 'ws://localhost:3030/ws';
+        await db.connect(wsUrl, USER_ID, ['/**']);
+        console.log('✅ Connected to WebSocket server');
 
-  // Auto-save settings to localStorage whenever they change
-  useEffect(() => {
-    saveSettings({
-      gridSize,
-      brushSize,
-      brushShape,
-      colorOpacity,
-      flowRate,
-      currentPreset,
-      baseFeed,
-      baseKill,
-      taperMin,
-      taperSensitivity,
-      smoothing,
-      symmetry,
-      baseSwirlSpeed,
-      gpuNoiseStrength,
-      userColor,
-      automationSpeed,
-      animationSpeed,
-      automationCurve,
-      rotationSpeed,
-      feedAutomationEnabled,
-      feedAutomationMin,
-      feedAutomationMax,
-      killAutomationEnabled,
-      killAutomationMin,
-      killAutomationMax,
-      swirlAutomationEnabled,
-      swirlAutomationMin,
-      swirlAutomationMax,
-      symmetryAutomationEnabled,
-      symmetryAutomationMin,
-      symmetryAutomationMax,
-      presetAutomationEnabled,
-      presetAutomationMin,
-      presetAutomationMax,
-      rotationAutomationEnabled,
-      rotationAutomationMin,
-      rotationAutomationMax,
-    });
-  }, [
-    gridSize, brushSize, brushShape, colorOpacity, flowRate, currentPreset, baseFeed, baseKill, taperMin, taperSensitivity,
-    smoothing, symmetry, baseSwirlSpeed, gpuNoiseStrength, userColor, automationSpeed, animationSpeed, automationCurve, rotationSpeed,
-    feedAutomationEnabled, feedAutomationMin, feedAutomationMax,
-    killAutomationEnabled, killAutomationMin, killAutomationMax,
-    swirlAutomationEnabled, swirlAutomationMin, swirlAutomationMax,
-    symmetryAutomationEnabled, symmetryAutomationMin, symmetryAutomationMax,
-    presetAutomationEnabled, presetAutomationMin, presetAutomationMax,
-    rotationAutomationEnabled, rotationAutomationMin, rotationAutomationMax,
-  ]);
+        // Initialize with default state if needed
+        const defaultState = createDefaultState();
 
-  // Animation loop
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const sim = simRef.current;
-    if (!canvas || !sim) return;
-
-    const ctx = useWebGL ? null : canvas.getContext('2d');
-
-    const animate = (timestamp: number) => {
-      const deltaTime = timestamp - lastFrameTimeRef.current;
-      const targetFrameTime = 1000 / TARGET_FPS;
-
-      if (deltaTime >= targetFrameTime) {
-        // Auto-modulate feed, kill, and swirl with slow noise (independent variations)
-        if (autoModulate && !isPaused) {
-          // Feed automation
-          if (feedAutomationEnabled) {
-            const feedNoise = getCurveValue(automationCurve, timestamp * 3 * automationSpeed, 0); // 3x faster movement
-            // Map noise from [-1, 1] to automation range
-            const modulatedFeed = feedAutomationMin + ((feedNoise + 1) * 0.5) * (feedAutomationMax - feedAutomationMin);
-
-            if (Math.abs(modulatedFeed - feed) > 0.0001) {
-              setFeed(modulatedFeed);
-              sim.updateConfig({ feed: modulatedFeed });
-            }
-          }
-
-          // Kill automation
-          if (killAutomationEnabled) {
-            const killNoise = getCurveValue(automationCurve, timestamp * 3 * automationSpeed, 100); // 3x faster, different offset for independence
-            // Map noise from [-1, 1] to automation range
-            const modulatedKill = killAutomationMin + ((killNoise + 1) * 0.5) * (killAutomationMax - killAutomationMin);
-
-            if (Math.abs(modulatedKill - kill) > 0.0001) {
-              setKill(modulatedKill);
-              sim.updateConfig({ kill: modulatedKill });
-            }
-          }
-
-          // Swirl automation
-          if (swirlAutomationEnabled) {
-            const swirlNoise = getCurveValue(automationCurve, timestamp * 3 * automationSpeed, 200); // 3x faster, different offset for swirl
-            // Map noise from [-1, 1] to automation range
-            const modulatedSwirl = swirlAutomationMin + ((swirlNoise + 1) * 0.5) * (swirlAutomationMax - swirlAutomationMin);
-
-            if (Math.abs(modulatedSwirl - swirlSpeed) > 0.01) {
-              setSwirlSpeed(modulatedSwirl);
-              sim.updateConfig({ swirlSpeed: modulatedSwirl * animationSpeed });
-            }
-          }
-
-          // Symmetry automation
-          if (symmetryAutomationEnabled) {
-            const symmetryNoise = getCurveValue(automationCurve, timestamp * 3 * automationSpeed, 300); // 3x faster, different offset
-            // Map noise from [-1, 1] to automation range
-            // For discrete values, pick the closest valid symmetry value
-            const normalizedNoise = (symmetryNoise + 1) * 0.5; // [0, 1]
-            const continuousValue = symmetryAutomationMin + normalizedNoise * (symmetryAutomationMax - symmetryAutomationMin);
-
-            // Snap to valid symmetry values: 1, 2, 4, 8
-            const validValues = [1, 2, 4, 8].filter(v => v >= symmetryAutomationMin && v <= symmetryAutomationMax);
-            if (validValues.length > 0) {
-              const newSymmetry = validValues.reduce((prev, curr) =>
-                Math.abs(curr - continuousValue) < Math.abs(prev - continuousValue) ? curr : prev
-              );
-              if (newSymmetry !== symmetry) {
-                setSymmetry(newSymmetry);
-              }
-            }
-          }
-
-          // Preset automation (1/3 speed of symmetry)
-          if (presetAutomationEnabled) {
-            const presetNoise = getCurveValue(automationCurve, timestamp * 1 * automationSpeed, 400); // 1/3 speed of symmetry, different offset
-            // Map noise from [-1, 1] to automation range
-            const normalizedNoise = (presetNoise + 1) * 0.5; // [0, 1]
-            const continuousValue = presetAutomationMin + normalizedNoise * (presetAutomationMax - presetAutomationMin);
-
-            // Map to preset indices and snap to integer
-            const presetKeys = Object.keys(PRESETS);
-            const newPresetIndex = Math.round(continuousValue);
-            const clampedIndex = Math.max(presetAutomationMin, Math.min(presetAutomationMax, newPresetIndex));
-            const newPreset = presetKeys[clampedIndex];
-
-            if (newPreset && newPreset !== currentPreset) {
-              setCurrentPreset(newPreset);
-            }
-          }
-
-          // Rotation automation
-          if (rotationAutomationEnabled) {
-            const rotationNoise = getCurveValue(automationCurve, timestamp * 3 * automationSpeed, 500); // 3x faster, different offset
-            // Map noise from [-1, 1] to automation range
-            const modulatedRotation = rotationAutomationMin + ((rotationNoise + 1) * 0.5) * (rotationAutomationMax - rotationAutomationMin);
-
-            if (Math.abs(modulatedRotation - rotationSpeed) > 0.01) {
-              setRotationSpeed(modulatedRotation);
-            }
-          }
+        // Check if server has initialized state
+        const existingGridSize = db.data.gridSize.$value;
+        if (!existingGridSize) {
+          console.log('📝 Initializing default state...');
+          db.data.gridSize = defaultState.gridSize;
+          db.data.controls = defaultState.controls;
+          db.data.automation = defaultState.automation;
+          db.data.users = {};
+          // Note: Cells are now sent via binary streaming, not CRDT
         }
 
-        // Update rotation based on rotation speed
-        const rotationDelta = (rotationSpeed - 0.5) * 0.02; // Map 0-1 to rotation speed
-        const newRotation = rotation + rotationDelta;
-        setRotation(newRotation);
-
-        // Step simulation
-        if (!isPaused) {
-          sim.step();
+        // Always ensure brushStrokes array exists (separate from other state)
+        if (!db.data.brushStrokes?.$value) {
+          console.log('📝 Initializing brushStrokes array...');
+          db.data.brushStrokes = [];
         }
 
-        // Render
-        if (useWebGL) {
-          (sim as ReactionDiffusionWebGL).setRotation(newRotation);
-          (sim as ReactionDiffusionWebGL).render();
-        } else {
-          (sim as ReactionDiffusion).render(ctx!, CELL_SIZE);
+        // Register this user
+        db.data.users[USER_ID] = {
+          id: USER_ID,
+          name: `User ${USER_ID.substr(-4)}`,
+          color: userColor,
+          lastSeen: Date.now(),
+        };
+
+        if (mounted) {
+          setConnected(true);
+          console.log('✅ Connected to SwirlDB');
         }
 
-        // Update FPS counter
-        frameCountRef.current++;
-        const now = Date.now();
-        if (now - lastFpsUpdateRef.current >= 1000) {
-          setFps(frameCountRef.current);
-          frameCountRef.current = 0;
-          lastFpsUpdateRef.current = now;
-        }
+        // Set up observers for controls (server → client sync)
+        setupControlObservers(db);
 
-        lastFrameTimeRef.current = timestamp;
+        // Connect binary streaming for cell updates (port 3031 is standalone streaming server)
+        db.connectStreaming('ws://localhost:3031');
+
+        // Set up binary stream handler for cells
+        db.onStreamFrame('cells', (frame: { streamId: string; frameType: string; timestamp: number; data: Uint8Array }) => {
+          if (!rendererRef.current) return;
+
+          // Decode binary cell data: [cellId: 4 bytes BE][A: 4 bytes float BE][B: 4 bytes float BE][R: 1 byte][G: 1 byte][B: 1 byte] repeated
+          const cells: { [id: number]: Cell } = {};
+          const dataView = new DataView(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength);
+
+          for (let offset = 0; offset < frame.data.length; offset += 15) {
+            const cellId = dataView.getUint32(offset, false); // big-endian
+            const aValue = dataView.getFloat32(offset + 4, false); // big-endian
+            const bValue = dataView.getFloat32(offset + 8, false); // big-endian
+            const r = dataView.getUint8(offset + 12);
+            const g = dataView.getUint8(offset + 13);
+            const b = dataView.getUint8(offset + 14);
+            cells[cellId] = { id: cellId, A: aValue, B: bValue, r, g, b };
+          }
+
+          // Update renderer and render frame
+          rendererRef.current.updateCells(cells);
+          rendererRef.current.render();
+        });
+
+        console.log('✅ Binary streaming connected');
+      } catch (error) {
+        console.error('❌ Failed to connect to SwirlDB:', error);
       }
-
-      animationFrameRef.current = requestAnimationFrame(animate);
     };
 
-    animationFrameRef.current = requestAnimationFrame(animate);
+    initDB();
 
     return () => {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
+      mounted = false;
     };
-  }, [isPaused, useWebGL, gridSize, GRID_WIDTH, GRID_HEIGHT, autoModulate, baseFeed, baseKill, baseSwirlSpeed, feed, kill, swirlSpeed, symmetry, currentPreset, feedAutomationEnabled, feedAutomationMin, feedAutomationMax, killAutomationEnabled, killAutomationMin, killAutomationMax, swirlAutomationEnabled, swirlAutomationMin, swirlAutomationMax, symmetryAutomationEnabled, symmetryAutomationMin, symmetryAutomationMax, presetAutomationEnabled, presetAutomationMin, presetAutomationMax]);
+  }, []);
 
-  // Update simulation config when preset changes (continue from current state)
-  useEffect(() => {
-    if (simRef.current) {
-      const preset = PRESETS[currentPreset];
-      const newFeed = preset.feed;
-      const newKill = preset.kill;
-      setBaseFeed(newFeed);
-      setBaseKill(newKill);
-      setFeed(newFeed);
-      setKill(newKill);
-      simRef.current.updateConfig({
-        feed: newFeed,
-        kill: newKill
-      });
-      // Don't reset - let the pattern continue evolving with new parameters
-    }
-  }, [currentPreset]);
+  // Set up control observers (server controls → local React state)
+  const setupControlObservers = (db: SwirlDB) => {
+    db.observe('controls.feed', (value: number) => setFeed(value));
+    db.observe('controls.kill', (value: number) => setKill(value));
+    db.observe('controls.currentPreset', (value: string) => setCurrentPreset(value));
+    db.observe('controls.brushSize', (value: number) => setBrushSize(value));
+    db.observe('controls.brushShape', (value: string) => setBrushShape(value));
+    db.observe('controls.symmetry', (value: number) => setSymmetry(value));
+    db.observe('controls.swirlSpeed', (value: number) => setSwirlSpeed(value));
+    db.observe('controls.rotationSpeed', (value: number) => setRotationSpeed(value));
+    db.observe('controls.colorOpacity', (value: number) => setColorOpacity(value));
+    db.observe('controls.flowRate', (value: number) => setFlowRate(value));
+    db.observe('controls.gpuNoiseStrength', (value: number) => setGpuNoiseStrength(value));
+    db.observe('controls.taperMin', (value: number) => setTaperMin(value));
+    db.observe('controls.taperSensitivity', (value: number) => setTaperSensitivity(value));
+    db.observe('controls.smoothing', (value: number) => setSmoothing(value));
+    db.observe('gridSize', (value: number) => {
+      if (value && value > 0) setGridSize(value);
+    });
 
-  // Update simulation when feed/kill change manually
-  useEffect(() => {
-    if (simRef.current) {
-      simRef.current.updateConfig({ feed, kill });
-    }
-  }, [feed, kill]);
+    console.log('👀 Control observers set up');
+  };
 
-  // Update pause state in simulation
+  // Initialize renderer
   useEffect(() => {
-    if (simRef.current) {
-      simRef.current.paused = isPaused;
-    }
-  }, [isPaused]);
+    const canvas = canvasRef.current;
+    if (!canvas || !connected) return;
+
+    rendererRef.current = new CellRenderer(canvas, GRID_WIDTH, GRID_HEIGHT, CELL_SIZE);
+    console.log('🎨 Renderer initialized');
+  }, [connected, GRID_WIDTH, GRID_HEIGHT]);
+
+  // FPS counter
+  useEffect(() => {
+    let frameCount = 0;
+    let lastFpsUpdate = Date.now();
+
+    const updateFps = () => {
+      frameCount++;
+      const now = Date.now();
+      if (now - lastFpsUpdate >= 1000) {
+        setFps(frameCount);
+        frameCount = 0;
+        lastFpsUpdate = now;
+      }
+      requestAnimationFrame(updateFps);
+    };
+
+    updateFps();
+  }, []);
 
   // Mouse/touch handlers for painting
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    console.log('🖱️  Pointer down, dbRef:', !!dbRef.current);
     setIsDrawing(true);
-    smoothedVelocityRef.current = 0; // Reset velocity on new stroke
     const pos = getCanvasPosition(e);
-    if (pos) {
-      smoothedPosRef.current = { ...pos }; // Initialize smoothed position
-      const timestamp = Date.now();
-      strokeStartTimeRef.current = timestamp; // Track stroke start for ramp-up curve
-      lastPaintPosRef.current = { ...pos, timestamp, brushSize };
-      poolStartTimeRef.current = timestamp;
-      poolingSizeRef.current = brushSize;
-      paintAt(pos.x, pos.y, brushSize);
-
-      // Start continuous interval that pools when stationary
-      // Pooling starts from the current tapered size and grows gradually
-      let poolingBaseSize = brushSize; // Track the size when pooling started
-      paintIntervalRef.current = window.setInterval(() => {
-        const currentPos = smoothedPosRef.current;
-        const lastPaint = lastPaintPosRef.current;
-        if (currentPos && lastPaint) {
-          const timeSinceLastMove = Date.now() - lastPaint.timestamp;
-          // Only pool if we haven't moved in 50ms (user is stationary)
-          if (timeSinceLastMove > 50) {
-            const elapsed = Date.now() - poolStartTimeRef.current;
-            // First time pooling starts, record the current tapered size
-            if (elapsed < 100) {
-              poolingBaseSize = poolingSizeRef.current;
-            }
-            // Grow from the tapered size: add 30% of brush size per second
-            const growthRate = brushSize * 0.3 / 1000; // per millisecond
-            poolingSizeRef.current = poolingBaseSize + (elapsed * growthRate);
-            paintAt(currentPos.x, currentPos.y, poolingSizeRef.current);
-          }
-        }
-      }, 30); // Check every 30ms for smoother pooling
+    console.log('📍 Canvas position:', pos, 'gridSize:', GRID_WIDTH);
+    if (pos && dbRef.current) {
+      console.log('✏️  Calling paintAt with', pos);
+      paintAt(pos.x, pos.y);
+    } else {
+      console.log('❌ Skipped paint: pos?', !!pos, 'db?', !!dbRef.current);
     }
-    // Update cursor position
     setCursorPos({ x: e.clientX, y: e.clientY });
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    // Always update cursor position
     setCursorPos({ x: e.clientX, y: e.clientY });
 
     if (!isDrawing) return;
 
-    const rawPos = getCanvasPosition(e);
-    if (!rawPos) return;
-
-    // Use raw position directly to avoid lag - smoothing comes from velocity-based tapering
-    const pos = rawPos;
-    smoothedPosRef.current = pos;
-
-    const timestamp = Date.now();
-    const lastPaintPos = lastPaintPosRef.current;
-
-    // Calculate velocity-based brush taper with smoothing
-    let currentBrushSize = brushSize;
-    if (lastPaintPos) {
-      const dx = pos.x - lastPaintPos.x;
-      const dy = pos.y - lastPaintPos.y;
-      const dt = Math.max(1, timestamp - lastPaintPos.timestamp);
-      const distance = Math.sqrt(dx * dx + dy * dy);
-      const instantVelocity = distance / dt; // pixels per millisecond
-
-      // Exponential moving average for smooth velocity (very high smoothing for gel pen)
-      const newSmoothedVelocity = smoothedVelocityRef.current * 0.92 + instantVelocity * 0.08;
-      smoothedVelocityRef.current = newSmoothedVelocity;
-
-      // Taper: fast = thin, slow = thick (like a gel pen with gradual response)
-      const taperFactor = Math.max(taperMin, Math.min(1.0, 1.0 - newSmoothedVelocity * taperSensitivity));
-      const targetSize = Math.max(2, brushSize * taperFactor);
-
-      // Use extremely heavy smoothing for very gradual size transitions
-      // Make it super smooth to prevent any abrupt un-tapering
-      const sizeSmoothingFactor = 0.97; // Constant heavy smoothing
-
-      poolingSizeRef.current = poolingSizeRef.current * sizeSmoothingFactor + targetSize * (1 - sizeSmoothingFactor);
-      currentBrushSize = poolingSizeRef.current;
-
-      // Reset pooling timer when moving (growth will restart from scratch when stopped)
-      if (distance > 1) {
-        poolStartTimeRef.current = timestamp;
-      }
-
-      // Interpolate between last position and current with gradual size change
-      interpolatePaintSmooth(
-        lastPaintPos.x, lastPaintPos.y, lastPaintPos.brushSize,
-        pos.x, pos.y, currentBrushSize
-      );
-    } else {
-      paintAt(pos.x, pos.y, currentBrushSize);
+    const pos = getCanvasPosition(e);
+    if (pos && dbRef.current) {
+      paintAt(pos.x, pos.y);
     }
-
-    lastPaintPosRef.current = { ...pos, timestamp, brushSize: currentBrushSize };
   };
 
   const handlePointerUp = () => {
     setIsDrawing(false);
-    lastPaintPosRef.current = null;
-    smoothedPosRef.current = null;
-
-    // Stop continuous painting
-    if (paintIntervalRef.current) {
-      clearInterval(paintIntervalRef.current);
-      paintIntervalRef.current = null;
-    }
-  };
-
-  const handlePointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    setCursorPos({ x: e.clientX, y: e.clientY });
   };
 
   const handlePointerLeave = () => {
     setCursorPos(null);
-
-    // Stop continuous painting when leaving canvas
-    if (paintIntervalRef.current) {
-      clearInterval(paintIntervalRef.current);
-      paintIntervalRef.current = null;
-    }
+    setIsDrawing(false);
   };
 
   const getCanvasPosition = (e: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
@@ -575,8 +256,6 @@ function App() {
     if (!canvas) return null;
 
     const rect = canvas.getBoundingClientRect();
-
-    // Simple mapping since object-fit: fill stretches to fill container
     const x = Math.floor(((e.clientX - rect.left) / rect.width) * GRID_WIDTH);
     const y = Math.floor(((e.clientY - rect.top) / rect.height) * GRID_HEIGHT);
 
@@ -586,227 +265,190 @@ function App() {
     return null;
   };
 
-  // Calculate smooth ramp-up curve for brush size at stroke start
-  const getRampUpMultiplier = (): number => {
-    const elapsed = Date.now() - strokeStartTimeRef.current;
-    const rampDuration = 200; // Ramp up over 200ms
+  const paintAt = (x: number, y: number) => {
+    console.log('💾 paintAt called, dbRef.current:', !!dbRef.current);
+    if (!dbRef.current) {
+      console.log('❌ No db ref!');
+      return;
+    }
 
-    if (elapsed >= rampDuration) return 1.0;
+    console.log('📋 Current brushStrokes path exists:', !!dbRef.current.data.brushStrokes);
+    console.log('📋 Current brushStrokes $value:', dbRef.current.data.brushStrokes?.$value);
 
-    // Ease-out cubic curve: starts fast, slows at end
-    const t = elapsed / rampDuration;
-    return 1 - Math.pow(1 - t, 3);
-  };
-
-  // Rotate a point around the center (inverse rotation for mouse input)
-  const rotatePoint = (x: number, y: number): { x: number, y: number } => {
-    const centerX = GRID_WIDTH / 2;
-    const centerY = GRID_HEIGHT / 2;
-
-    // Translate to origin
-    const dx = x - centerX;
-    const dy = y - centerY;
-
-    // Apply inverse rotation to map screen coordinates back to simulation space
-    const cos = Math.cos(rotation);
-    const sin = Math.sin(rotation);
-    const rotatedX = dx * cos - dy * sin;
-    const rotatedY = dx * sin + dy * cos;
-
-    // Translate back
-    return {
-      x: rotatedX + centerX,
-      y: rotatedY + centerY
-    };
-  };
-
-  const paintAt = (x: number, y: number, size: number) => {
-    const sim = simRef.current;
-    if (!sim) return;
-
-    // Apply ramp-up curve to size
-    const rampMultiplier = getRampUpMultiplier();
-    const adjustedSize = size * rampMultiplier;
-
-    // Rotate input coordinates to match the rotated view
-    const rotated = rotatePoint(x, y);
-    const rx = rotated.x;
-    const ry = rotated.y;
-
-    const centerX = GRID_WIDTH / 2;
-    const centerY = GRID_HEIGHT / 2;
-
-    // Get brush shape index
     const brushShapeIndex = BRUSH_SHAPE_NAMES.indexOf(brushShape);
-
-    // Apply color opacity
     const opacityColor = {
       r: userColor.r * colorOpacity,
       g: userColor.g * colorOpacity,
-      b: userColor.b * colorOpacity
+      b: userColor.b * colorOpacity,
     };
 
-    if (symmetry === 1) {
-      // No symmetry
-      sim.inject(rx, ry, adjustedSize, opacityColor, brushShapeIndex, flowRate);
-    } else {
-      // Radial symmetry (2-12 fold)
-      const dx = rx - centerX;
-      const dy = ry - centerY;
-      const angle = Math.atan2(dy, dx);
-      const radius = Math.sqrt(dx * dx + dy * dy);
+    // Create brush stroke and push to SwirlDB
+    const stroke: BrushStroke = {
+      id: `${USER_ID}-${Date.now()}-${Math.random()}`,
+      userId: USER_ID,
+      timestamp: Date.now(),
+      x,
+      y,
+      size: brushSize,
+      color: opacityColor,
+      brushShape: brushShapeIndex,
+      flowRate,
+    };
 
-      for (let i = 0; i < symmetry; i++) {
-        const newAngle = angle + (i * 2 * Math.PI / symmetry);
-        const newX = centerX + radius * Math.cos(newAngle);
-        const newY = centerY + radius * Math.sin(newAngle);
-        sim.inject(Math.floor(newX), Math.floor(newY), adjustedSize, opacityColor, brushShapeIndex, flowRate);
+    console.log('🎨 Stroke object created:', stroke.id);
+
+    // Push to brushStrokes array in SwirlDB
+    // Wrap in try-catch to handle WASM reentrancy issues
+    try {
+      const currentStrokes = dbRef.current.data.brushStrokes?.$value || [];
+      console.log(`📦 Current strokes count: ${currentStrokes.length}, adding new stroke...`);
+      const newStrokes = [...currentStrokes, stroke];
+      console.log(`📝 New array length will be: ${newStrokes.length}`);
+      dbRef.current.data.brushStrokes = newStrokes;
+      console.log(`✅ Stroke assigned to db.data.brushStrokes`);
+    } catch (error) {
+      console.error('❌ Error adding stroke:', error);
+      // Suppress WASM reentrancy errors - they're harmless for brush strokes
+      if (!(error as Error).message?.includes('recursive use')) {
+        throw error;
       }
     }
   };
 
-  // Interpolate painting with gradual brush size transition
-  const interpolatePaintSmooth = (
-    x0: number, y0: number, size0: number,
-    x1: number, y1: number, size1: number
-  ) => {
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const distance = Math.sqrt(dx * dx + dy * dy);
-
-    // Calculate steps based on average brush size for proper overlap
-    // Use 1/3 of brush size as step distance - balanced performance and smoothness
-    const avgSize = (size0 + size1) / 2;
-    const stepDistance = avgSize / 3;
-    const steps = Math.max(1, Math.ceil(distance / stepDistance));
-
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const x = Math.round(x0 + dx * t);
-      const y = Math.round(y0 + dy * t);
-      // Smoothly interpolate brush size
-      const size = Math.round(size0 + (size1 - size0) * t);
-      paintAt(x, y, size);
-    }
-  };
-
+  // Control change handlers (local → SwirlDB)
+  // Only write to SwirlDB if automation is disabled for that setting
   const handleFeedChange = (newFeed: number) => {
-    setBaseFeed(newFeed);
     setFeed(newFeed);
-    setFeedAutomationEnabled(false); // Disable automation on manual change
-    if (simRef.current) {
-      simRef.current.updateConfig({ feed: newFeed });
+    if (dbRef.current && !feedAutomationEnabled) {
+      dbRef.current.data.controls.feed = newFeed;
     }
   };
 
   const handleKillChange = (newKill: number) => {
-    setBaseKill(newKill);
     setKill(newKill);
-    setKillAutomationEnabled(false); // Disable automation on manual change
-    if (simRef.current) {
-      simRef.current.updateConfig({ kill: newKill });
+    if (dbRef.current && !killAutomationEnabled) {
+      dbRef.current.data.controls.kill = newKill;
     }
   };
 
-  const handleSwirlSpeedChange = (newSwirl: number) => {
-    setBaseSwirlSpeed(newSwirl);
-    setSwirlSpeed(newSwirl);
-    setSwirlAutomationEnabled(false); // Disable automation on manual change
-    if (simRef.current) {
-      simRef.current.updateConfig({ swirlSpeed: newSwirl * animationSpeed });
+  const handlePresetChange = (newPreset: string) => {
+    setCurrentPreset(newPreset);
+    if (dbRef.current && !presetAutomationEnabled) {
+      dbRef.current.data.controls.currentPreset = newPreset;
     }
   };
 
   const handleSymmetryChange = (newSymmetry: number) => {
     setSymmetry(newSymmetry);
-    setSymmetryAutomationEnabled(false); // Disable automation on manual change
+    if (dbRef.current && !symmetryAutomationEnabled) {
+      dbRef.current.data.controls.symmetry = newSymmetry;
+    }
+  };
+
+  const handleSwirlSpeedChange = (newSwirl: number) => {
+    setSwirlSpeed(newSwirl);
+    if (dbRef.current && !swirlAutomationEnabled) {
+      dbRef.current.data.controls.swirlSpeed = newSwirl;
+    }
   };
 
   const handleRotationSpeedChange = (newRotationSpeed: number) => {
     setRotationSpeed(newRotationSpeed);
-    setRotationAutomationEnabled(false); // Disable automation on manual change
+    if (dbRef.current && !rotationAutomationEnabled) {
+      dbRef.current.data.controls.rotationSpeed = newRotationSpeed;
+    }
   };
 
-  const handlePresetChange = (newPreset: string) => {
-    setCurrentPreset(newPreset);
-    setPresetAutomationEnabled(false); // Disable automation on manual change
+  const handleBrushSizeChange = (newBrushSize: number) => {
+    setBrushSize(newBrushSize);
+    if (dbRef.current) {
+      dbRef.current.data.controls.brushSize = newBrushSize;
+    }
+  };
+
+  const handleBrushShapeChange = (newBrushShape: string) => {
+    setBrushShape(newBrushShape);
+    if (dbRef.current) {
+      dbRef.current.data.controls.brushShape = newBrushShape;
+    }
+  };
+
+  const handleGridSizeChange = (newGridSize: number) => {
+    setGridSize(newGridSize);
+    if (dbRef.current) {
+      dbRef.current.data.gridSize = newGridSize;
+    }
+  };
+
+  const handleColorOpacityChange = (newOpacity: number) => {
+    setColorOpacity(newOpacity);
+    if (dbRef.current) {
+      dbRef.current.data.controls.colorOpacity = newOpacity;
+    }
+  };
+
+  const handleFlowRateChange = (newFlowRate: number) => {
+    setFlowRate(newFlowRate);
+    if (dbRef.current) {
+      dbRef.current.data.controls.flowRate = newFlowRate;
+    }
+  };
+
+  const handleGpuNoiseStrengthChange = (newStrength: number) => {
+    setGpuNoiseStrength(newStrength);
+    if (dbRef.current) {
+      dbRef.current.data.controls.gpuNoiseStrength = newStrength;
+    }
+  };
+
+  const handleTaperMinChange = (newTaperMin: number) => {
+    setTaperMin(newTaperMin);
+    if (dbRef.current) {
+      dbRef.current.data.controls.taperMin = newTaperMin;
+    }
+  };
+
+  const handleTaperSensitivityChange = (newSensitivity: number) => {
+    setTaperSensitivity(newSensitivity);
+    if (dbRef.current) {
+      dbRef.current.data.controls.taperSensitivity = newSensitivity;
+    }
+  };
+
+  const handleSmoothingChange = (newSmoothing: number) => {
+    setSmoothing(newSmoothing);
+    if (dbRef.current) {
+      dbRef.current.data.controls.smoothing = newSmoothing;
+    }
   };
 
   const handleClearCanvas = () => {
-    const sim = simRef.current;
-    if (!sim || !('fade' in sim)) return;
-
-    // Gradually fade the canvas over 1 second (60 frames)
-    let fadeCount = 0;
-    const totalFades = 60;
-    const fadeInterval = setInterval(() => {
-      if (sim && 'fade' in sim) {
-        sim.fade(0.92); // Fade by 8% each frame
-        fadeCount++;
-        if (fadeCount >= totalFades) {
-          clearInterval(fadeInterval);
-          // Final reset to ensure clean state
-          sim.reset();
-        }
-      } else {
-        clearInterval(fadeInterval);
-      }
-    }, 16); // ~60fps
+    if (dbRef.current) {
+      // Clear cells on server
+      dbRef.current.data.cells = {};
+    }
+    if (rendererRef.current) {
+      rendererRef.current.clear();
+    }
   };
 
   const handleResetSettings = () => {
-    // Reset all settings to defaults
-    setGridSize(DEFAULT_SETTINGS.gridSize);
-    setBrushSize(DEFAULT_SETTINGS.brushSize);
-    setBrushShape(DEFAULT_SETTINGS.brushShape);
-    setCurrentPreset(DEFAULT_SETTINGS.currentPreset);
-    setBaseFeed(DEFAULT_SETTINGS.baseFeed);
-    setBaseKill(DEFAULT_SETTINGS.baseKill);
-    setTaperMin(DEFAULT_SETTINGS.taperMin);
-    setTaperSensitivity(DEFAULT_SETTINGS.taperSensitivity);
-    setSmoothing(DEFAULT_SETTINGS.smoothing);
-    setSymmetry(DEFAULT_SETTINGS.symmetry);
-    setBaseSwirlSpeed(DEFAULT_SETTINGS.baseSwirlSpeed);
-    setSwirlSpeed(DEFAULT_SETTINGS.baseSwirlSpeed);
-    setGpuNoiseStrength(DEFAULT_SETTINGS.gpuNoiseStrength);
-    setUserColor(DEFAULT_SETTINGS.userColor);
-    setColorOpacity(DEFAULT_SETTINGS.colorOpacity);
-    setFlowRate(DEFAULT_SETTINGS.flowRate);
-    setAutomationSpeed(DEFAULT_SETTINGS.automationSpeed);
-    setAnimationSpeed(DEFAULT_SETTINGS.animationSpeed);
-    setAutomationCurve(DEFAULT_SETTINGS.automationCurve);
-    setFeedAutomationEnabled(DEFAULT_SETTINGS.feedAutomationEnabled);
-    setFeedAutomationMin(DEFAULT_SETTINGS.feedAutomationMin);
-    setFeedAutomationMax(DEFAULT_SETTINGS.feedAutomationMax);
-    setKillAutomationEnabled(DEFAULT_SETTINGS.killAutomationEnabled);
-    setKillAutomationMin(DEFAULT_SETTINGS.killAutomationMin);
-    setKillAutomationMax(DEFAULT_SETTINGS.killAutomationMax);
-    setSwirlAutomationEnabled(DEFAULT_SETTINGS.swirlAutomationEnabled);
-    setSwirlAutomationMin(DEFAULT_SETTINGS.swirlAutomationMin);
-    setSwirlAutomationMax(DEFAULT_SETTINGS.swirlAutomationMax);
-    setSymmetryAutomationEnabled(DEFAULT_SETTINGS.symmetryAutomationEnabled);
-    setSymmetryAutomationMin(DEFAULT_SETTINGS.symmetryAutomationMin);
-    setSymmetryAutomationMax(DEFAULT_SETTINGS.symmetryAutomationMax);
-    setPresetAutomationEnabled(DEFAULT_SETTINGS.presetAutomationEnabled);
-    setPresetAutomationMin(DEFAULT_SETTINGS.presetAutomationMin);
-    setPresetAutomationMax(DEFAULT_SETTINGS.presetAutomationMax);
-
-    // Update simulation config
-    if (simRef.current) {
-      simRef.current.updateConfig({
-        feed: DEFAULT_SETTINGS.baseFeed,
-        kill: DEFAULT_SETTINGS.baseKill,
-        swirlSpeed: DEFAULT_SETTINGS.baseSwirlSpeed * DEFAULT_SETTINGS.animationSpeed,
-        gpuNoiseStrength: DEFAULT_SETTINGS.gpuNoiseStrength,
-      });
+    const defaultState = createDefaultState();
+    if (dbRef.current) {
+      dbRef.current.data.controls = defaultState.controls;
+      dbRef.current.data.automation = defaultState.automation;
     }
   };
 
   return (
     <div className="app">
       <div className="canvas-container">
+        {!connected && (
+          <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', color: 'white', fontSize: '24px' }}>
+            Connecting to server...
+          </div>
+        )}
         <canvas
-          key={`${useWebGL ? 'webgl' : 'cpu'}-${gridSize}`}
           ref={canvasRef}
           width={CANVAS_WIDTH}
           height={CANVAS_HEIGHT}
@@ -814,15 +456,14 @@ function App() {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerEnter={handlePointerEnter}
-          onPointerLeave={() => { handlePointerUp(); handlePointerLeave(); }}
-          style={{ touchAction: 'none', cursor: 'none' }}
+          onPointerLeave={handlePointerLeave}
+          style={{ touchAction: 'none', cursor: 'none', opacity: connected ? 1 : 0.3 }}
         />
         {cursorPos && canvasRef.current && (() => {
           const rect = canvasRef.current.getBoundingClientRect();
           const scaleX = rect.width / GRID_WIDTH;
           const scaleY = rect.height / GRID_HEIGHT;
-          const scale = Math.min(scaleX, scaleY); // Use min to keep it circular
+          const scale = Math.min(scaleX, scaleY);
           const size = brushSize * scale;
 
           return (
@@ -842,7 +483,7 @@ function App() {
       </div>
 
       <div className="sidebar">
-        <Controls
+        <ControlsComponent
           currentPreset={currentPreset}
           brushSize={brushSize}
           gridSize={gridSize}
@@ -875,30 +516,30 @@ function App() {
           rotationAutomationMax={rotationAutomationMax}
           onColorChange={setUserColor}
           onPresetChange={handlePresetChange}
-          onBrushSizeChange={setBrushSize}
+          onBrushSizeChange={handleBrushSizeChange}
           brushShape={brushShape}
-          onBrushShapeChange={setBrushShape}
+          onBrushShapeChange={handleBrushShapeChange}
           colorOpacity={colorOpacity}
-          onColorOpacityChange={setColorOpacity}
+          onColorOpacityChange={handleColorOpacityChange}
           flowRate={flowRate}
-          onFlowRateChange={setFlowRate}
-          onGridSizeChange={setGridSize}
+          onFlowRateChange={handleFlowRateChange}
+          onGridSizeChange={handleGridSizeChange}
           onFeedChange={handleFeedChange}
           onKillChange={handleKillChange}
-          onTaperMinChange={setTaperMin}
-          onTaperSensitivityChange={setTaperSensitivity}
-          onSmoothingChange={setSmoothing}
+          onTaperMinChange={handleTaperMinChange}
+          onTaperSensitivityChange={handleTaperSensitivityChange}
+          onSmoothingChange={handleSmoothingChange}
           onSymmetryChange={handleSymmetryChange}
           swirlSpeed={swirlSpeed}
           onSwirlSpeedChange={handleSwirlSpeedChange}
           gpuNoiseStrength={gpuNoiseStrength}
-          onGpuNoiseStrengthChange={setGpuNoiseStrength}
+          onGpuNoiseStrengthChange={handleGpuNoiseStrengthChange}
           onRotationSpeedChange={handleRotationSpeedChange}
           automationSpeed={automationSpeed}
           onAutomationSpeedChange={setAutomationSpeed}
           animationSpeed={animationSpeed}
           onAnimationSpeedChange={setAnimationSpeed}
-          automationCurve={automationCurve}
+          automationCurve={automationCurve as any}
           onAutomationCurveChange={setAutomationCurve}
           onFeedAutomationToggle={() => setFeedAutomationEnabled(!feedAutomationEnabled)}
           onFeedAutomationRangeChange={(min, max) => {

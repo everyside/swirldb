@@ -17,6 +17,9 @@ importers:
       simplex-noise:
         specifier: ^4.0.3
         version: 4.0.3
+      swirldb-browser:
+        specifier: file:../../packages/browser-wasm
+        version: file:../../packages/browser-wasm
     devDependencies:
       '@types/react':
         specifier: ^18.3.3
@@ -536,6 +539,9 @@ packages:
     resolution: {integrity: sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==}
     engines: {node: '>=0.10.0'}
 
+  swirldb-browser@file:../../packages/browser-wasm:
+    resolution: {directory: ../../packages/browser-wasm, type: directory}
+
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -1029,6 +1035,8 @@ snapshots:
   simplex-noise@4.0.3: {}
 
   source-map-js@1.2.1: {}
+
+  swirldb-browser@file:../../packages/browser-wasm: {}
 
   typescript@5.9.3: {}
 

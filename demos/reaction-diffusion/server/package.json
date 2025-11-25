@@ -1,0 +1,31 @@
+{
+  "name": "reaction-diffusion-server",
+  "version": "0.1.0",
+  "description": "GPU-accelerated Gray-Scott simulation server with SwirlDB sync",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc && node dist/index.js"
+  },
+  "keywords": [
+    "swirldb",
+    "crdt",
+    "reaction-diffusion",
+    "webgl"
+  ],
+  "author": "Everyside Innovations, LLC",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@types/gl": "^6.0.5",
+    "gl": "^8.1.6",
+    "swirldb-node": "file:../../../packages/node-wasm",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.5.3"
+  }
+}

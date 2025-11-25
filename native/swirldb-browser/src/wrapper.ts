@@ -81,6 +81,7 @@ class SwirlDBProxy implements ProxyHandler<object> {
     // Trigger auto-persist if configured
     if (this.swirlDB) {
       this.swirlDB.triggerAutoPersist();
+      this.swirlDB.triggerSyncChanges();
     }
 
     return true;
@@ -199,6 +200,16 @@ export class SwirlDB {
     this.persistTimeout = setTimeout(() => {
       this.persist();
     }, this.persistDebounceMs) as unknown as number;
+  }
+
+  /**
+   * Trigger syncChanges to send updates to WebSocket server
+   * @internal
+   */
+  triggerSyncChanges(): void {
+    if (typeof this.wasmDB.syncChanges === 'function') {
+      this.wasmDB.syncChanges();
+    }
   }
 
   /**

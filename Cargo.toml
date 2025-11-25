@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "native/swirldb-core",
     "native/swirldb-server",
-    "native/swirldb-browser",
+    "native/swirldb-browser", "native/swirldb-node",
 ]
 
 [workspace.package]
