@@ -13,15 +13,11 @@ use anyhow::Result;
 use axum::{
     extract::{ws::WebSocketUpgrade, Query, State as AxumState},
     http::{HeaderMap, StatusCode},
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse, Response,
-    },
+    response::{IntoResponse, Response},
     routing::get,
-    Json, Router,
+    Router,
 };
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::{env, fs, io::BufReader, time::Duration};
@@ -142,11 +138,11 @@ async fn main() -> Result<()> {
     let server_state = ServerState::with_authority(policy, storage, authority).await;
     let server_state = match authority_secret {
         Some(secret) => {
-            info!("POST /admin/revoke is open to requests bearing AUTHORITY_SECRET");
+            info!("/stats and /admin/* answer requests bearing AUTHORITY_SECRET, and nobody else");
             server_state.with_admin_secret(secret)
         }
         None => {
-            info!("POST /admin/revoke is closed: no AUTHORITY_SECRET");
+            info!("/stats and /admin/* are off: no AUTHORITY_SECRET");
             server_state
         }
     };
@@ -184,9 +180,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/ws", get(websocket_handler))
         .route("/health", get(health_handler))
-        .route("/stats", get(stats_handler))
-        .route("/admin/events", get(admin_sse_handler))
-        .merge(swirldb_server::admin::router())
+        .merge(swirldb_server::admin::router(&server_state))
         .layer(CorsLayer::permissive())
         .with_state(server_state.clone());
 
@@ -354,40 +348,6 @@ async fn websocket_handler(
 /// Health check endpoint
 async fn health_handler() -> &'static str {
     "OK"
-}
-
-/// Stats endpoint (legacy, kept for compatibility)
-async fn stats_handler(AxumState(state): AxumState<ServerState>) -> impl IntoResponse {
-    let stats = state.get_stats().await;
-    Json(stats)
-}
-
-/// Admin SSE endpoint - streams stats, connections, subscriptions, and activity
-async fn admin_sse_handler(
-    AxumState(state): AxumState<ServerState>,
-) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
-    let stream = async_stream::stream! {
-        let mut ticker = interval(Duration::from_secs(2));
-        loop {
-            ticker.tick().await;
-
-            let stats = state.get_stats().await;
-            let connections = state.get_connections().await;
-            let subscriptions = state.get_subscriptions().await;
-            let activity = state.get_activity().await;
-
-            let payload = serde_json::json!({
-                "stats": stats,
-                "connections": connections,
-                "subscriptions": subscriptions,
-                "activity": activity,
-            });
-
-            yield Ok(Event::default().data(payload.to_string()));
-        }
-    };
-
-    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 /// Heartbeat task - sends pings and cleans up stale state

@@ -73,7 +73,7 @@ Environment variables:
 | `PORT` | 3030 | WebSocket server port |
 | `RUST_LOG` | (none) | Log level: `error`, `warn`, `info`, `debug`, `trace` |
 | `AUTHORITY_URL` | (none) | Base URL of the application that answers `POST /whoami` (whose token is this) and `POST /may-open` (may this subject open this document). Without it every connection is whoever it says it is and every document is open to it, and the log says so |
-| `AUTHORITY_SECRET` | (none) | Shared secret sent to the authority as `Authorization: Bearer <secret>` on both questions, so the application can refuse to answer anyone else, and required as the bearer on `POST /admin/revoke`, so nobody else can give the server orders. Without it the only credential a request can carry is user-info in `AUTHORITY_URL` (`http://swirldb:<secret>@host/authority`, sent as `Basic`); that form is kept for one release and dropped from the URL whenever `AUTHORITY_SECRET` is set — and `/admin/revoke` stays closed |
+| `AUTHORITY_SECRET` | (none) | Shared secret sent to the authority as `Authorization: Bearer <secret>` on both questions, so the application can refuse to answer anyone else, and required as the bearer on `GET /stats` and every `/admin/*` route, so nobody else can read who is connected or give the server orders. Without it the only credential a request can carry is user-info in `AUTHORITY_URL` (`http://swirldb:<secret>@host/authority`, sent as `Basic`); that form is kept for one release and dropped from the URL whenever `AUTHORITY_SECRET` is set — and `/stats` and `/admin/*` are off: `404` to everyone |
 
 ## Endpoints
 
@@ -116,23 +116,70 @@ Health check endpoint.
 curl http://localhost:3030/health
 ```
 
+`/health` is the only HTTP route that answers anyone: it says `OK` and
+nothing else, for the container's health check and the deployment's probes.
+
+#### The administrative routes: `/stats` and `/admin/*`
+
+These say who is connected and what they have open, or take orders, so they
+answer the bearer of `AUTHORITY_SECRET` and nobody else:
+
+```
+Authorization: Bearer <AUTHORITY_SECRET>
+```
+
+In the header, never in the query: a query string is written to every log
+between the caller and the server. To a request without the secret — none,
+the wrong one, the right one in the wrong place — every one of these routes
+answers `404` with an empty body, exactly as a path the server never had, so
+a refusal does not say there is anything here to try. With no
+`AUTHORITY_SECRET` configured they are off, `404` to everyone, and the log
+says so at startup. A wrong bearer is a `warn` in the server's log (never the
+bearer itself), which is where to look when an application that should be
+admitted is getting `404`.
+
+Keep them off the internet as well: a front door should proxy `/ws` and
+nothing else. The gate is the second lock, not the first.
+
 #### GET `/stats`
 
-Server statistics (connection count, change count, uptime).
+Server statistics. Needs the bearer, above.
 
 ```bash
-curl http://localhost:3030/stats
+curl http://localhost:3030/stats \
+  -H "Authorization: Bearer $AUTHORITY_SECRET"
 ```
 
 Returns:
 ```json
 {
-  "connection_count": 5,
-  "change_count": 1234,
+  "active_connections": 5,
+  "subscription_count": 7,
+  "document_count": 3,
+  "total_changes": 1234,
   "uptime_seconds": 3600,
   "last_activity": 1735264200000
 }
 ```
+
+#### GET `/admin/events`
+
+A server-sent event stream: every two seconds, one event whose data is
+`{"stats", "connections", "subscriptions", "activity"}` — the counts above,
+every connection with its client id, the documents it has open and at what
+access, every subscription, and the recent activity. Needs the bearer, above;
+note that a browser's `EventSource` cannot set a header, so a page reads this
+with `fetch` and a stream reader, or through something that adds the header
+for it.
+
+```bash
+curl -N http://localhost:3030/admin/events \
+  -H "Authorization: Bearer $AUTHORITY_SECRET"
+```
+
+At most 4 streams are held open at once. The next caller is answered `503`
+and takes nothing from the ones listening; a stream's place is given back
+when its caller disconnects.
 
 #### POST `/admin/revoke`
 
@@ -170,9 +217,10 @@ which is not an error:
 { "closed": [{ "client_id": "alice-laptop", "document": "palette.3" }] }
 ```
 
-`401` for a missing or wrong bearer, `400` for an empty subject, and `403`
-when the server has no `AUTHORITY_SECRET`: an order anyone can give is not
-an order, so without a secret the endpoint is closed rather than open.
+`404` for a missing or wrong bearer, and `404` when the server has no
+`AUTHORITY_SECRET` (see the administrative routes, above): an order anyone
+can give is not an order, so without a secret the endpoint is closed rather
+than open. `400` for an empty subject.
 
 ## Architecture
 

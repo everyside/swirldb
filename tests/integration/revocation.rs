@@ -395,10 +395,12 @@ async fn the_revoke_endpoint_takes_orders_from_the_secret_alone() {
     .unwrap();
     let mut alice_denied = alice.on_denied();
 
+    // Without the secret the endpoint is not there, as far as anyone can
+    // tell: a refusal that named itself would say what to try next.
     let (status, _) = revoke(&server, None, "alice", None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = revoke(&server, Some("wrong"), "alice", None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = revoke(&server, Some(SECRET), "", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
@@ -417,7 +419,7 @@ async fn the_revoke_endpoint_takes_orders_from_the_secret_alone() {
     // A server with no secret has no administrative endpoint to speak of.
     let closed = TestServer::start().await.unwrap();
     let (status, body) = revoke(&closed, Some(SECRET), "alice", None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{}", body);
     closed.shutdown().await.unwrap();
 }
 

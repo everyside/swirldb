@@ -21,6 +21,7 @@ pub mod rust_client;
 pub mod test_server;
 
 // Test modules
+mod admin_routes;
 mod browser_sync;
 mod compaction;
 mod cross_platform;

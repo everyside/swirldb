@@ -99,7 +99,7 @@ impl TestServer {
 
         let app = Router::new()
             .route("/ws", get(websocket_handler))
-            .merge(swirldb_server::admin::router())
+            .merge(swirldb_server::admin::router(&state))
             .layer(CorsLayer::permissive())
             .with_state(state.clone());
 
